@@ -29,24 +29,22 @@ function Initiate(roon, settings) {
  * @returns {Promise<object>} Data retrieved from Discogs. Returns an empty object if no results are found.
  */
 async function Search(artist, album, track) {
-    return new Promise(async (resolve, reject) => {
-        if(!Settings.discogsEnable) reject({});
-        if (!artist) reject(`Missing artist for '${track} - ${album}'`); // Likely to hit a false positive
-    
-        /** @param {string} str */
-        const stripFeat = (str) => str.substring(0, str.indexOf(' (feat.')) || str; // Strip extraneous `feat.` substring
-    
-        const artists = artist.split(' / ');
-        let results = await Client.search({
-            title: stripFeat(album), 
-            artist: artists[0], // Avoid missing due to Roon providing extraneous artists
-            credit: artists[1], // Handles remixes/etc. better, but can miss when Discogs credits are wrong
-            track: stripFeat(track),
-        });
+    if(!Settings.discogsEnable) throw {};
+    if (!artist) throw `Missing artist for '${track} - ${album}'`; // Likely to hit a false positive
 
-        // Retrieve the first result.
-        resolve(results.results[0] || {});
+    /** @param {string} str */
+    const stripFeat = (str) => str.substring(0, str.indexOf(' (feat.')) || str; // Strip extraneous `feat.` substring
+
+    const artists = artist.split(' / ');
+    let results = await Client.search({
+        title: stripFeat(album), 
+        artist: artists[0], // Avoid missing due to Roon providing extraneous artists
+        credit: artists[1], // Handles remixes/etc. better, but can miss when Discogs credits are wrong
+        track: stripFeat(track),
     });
+
+    // Retrieve the first result.
+    return results.results[0] || {};
 }
 
 module.exports = {
