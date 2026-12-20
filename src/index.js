@@ -203,9 +203,64 @@ function formatSongLine(line) {
  * @param {object} data The data provided by Roon zones.
  */
 async function SongChanged(core, data) {
+    try {
+        await HandleSongChanged(core, data);
+    } catch (err) {
+        Warn(`SongChanged failed: ${err?.stack ?? err}`);
+    }
+}
+
+let PendingActivity = null;
+let PendingTimer = null;
+let LastSentActivity = null;
+const SentTimes = [];
+const RATE_LIMIT_COUNT = 5; // Discord rate limits activity updates (5 per 20 seconds)
+const RATE_LIMIT_WINDOW = 20000;
+
+/**
+ * Whether an activity would look the same as the last one sent, ignoring the seek tick drift of its timestamps.
+ * @param {object} activity The activity to compare.
+ */
+function IsRedundantActivity(activity) {
+    const last = LastSentActivity;
+    return !!last
+        && last.details === activity.details
+        && last.state === activity.state
+        && last.largeImageKey === activity.largeImageKey
+        && Math.abs(last.startTimestamp - activity.startTimestamp) < 3000;
+}
+
+/**
+ * Sends an activity to Discord without exceeding Discord's rate limit, using a sliding window.
+ * Only the latest queued activity is sent, and redundant ones are skipped.
+ * @param {object} activity The activity to send.
+ */
+function SendActivity(activity) {
+    PendingActivity = activity;
+    if(PendingTimer) return;
+
+    const now = Date.now();
+    while(SentTimes.length && SentTimes[0] <= now - RATE_LIMIT_WINDOW) SentTimes.shift();
+    const wait = SentTimes.length >= RATE_LIMIT_COUNT ? SentTimes[0] + RATE_LIMIT_WINDOW - now : 0;
+
+    PendingTimer = setTimeout(() => {
+        PendingTimer = null;
+        if(IsRedundantActivity(PendingActivity)) return;
+
+        LastSentActivity = PendingActivity;
+        SentTimes.push(Date.now());
+        Discord.Self()?.user?.setActivity(PendingActivity)?.catch((err) => Warn(`Discord setActivity failed: ${err?.message ?? err}`));
+    }, wait);
+}
+
+async function HandleSongChanged(core, data) {
     switch(data.state) {
         case 'playing': break;
-        case 'paused': Discord.Self().user?.clearActivity();
+        case 'paused':
+            clearTimeout(PendingTimer);
+            PendingTimer = null;
+            LastSentActivity = null;
+            Discord.Self().user?.clearActivity();
         default: return;
     }
 
@@ -234,10 +289,10 @@ async function SongChanged(core, data) {
         instance: false,
         smallImageKey: DEFAULT_IMAGE,
         smallImageText: `Listening at: ${data.display_name}`,
-        largeImageKey: PreviousAlbumArt.imageUrl,
+        largeImageKey: (image_key === PreviousAlbumArt.imageKey)? PreviousAlbumArt.imageUrl : DEFAULT_IMAGE, // Don't show the previous album's art while the new one loads
         largeImageText: (album)? formatSongLine(album) : `Listening at: ${data.display_name}`,
     };
-    Discord.Self().user?.setActivity(activity);
+    SendActivity(activity);
 
     if(
         !image_key
@@ -251,7 +306,6 @@ async function SongChanged(core, data) {
             PreviousAlbumArt.imageKey = image_key;
             PreviousAlbumArt.imageUrl = art;
             PreviousAlbumArt.uploading = false;
-            Discord.Self().user?.setActivity({ largeImageKey: art });
         }).catch(() => {});
     }
 
@@ -260,11 +314,9 @@ async function SongChanged(core, data) {
             if(result.cover_image) {
                 PreviousAlbumArt.imageKey = image_key;
                 PreviousAlbumArt.imageUrl = result.cover_image;
-                Discord.Self().user?.setActivity({ largeImageKey: result.cover_image });
             } else {
                 PreviousAlbumArt.imageKey = image_key;
                 PreviousAlbumArt.imageUrl = DEFAULT_IMAGE;
-                Discord.Self().user?.setActivity({ largeImageKey: DEFAULT_IMAGE });
             }
         }).catch(() => {});
     }
